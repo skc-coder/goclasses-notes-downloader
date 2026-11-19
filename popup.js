@@ -131,20 +131,28 @@ btnDownload.addEventListener("click", async () => {
     let downloadUrl = item.url;
 
     // If item link is a page instead of direct pdf download link, fetch download link from it
-    if (!item.direct && item.url) {
+    if (!item.direct) {
       try {
         const fetchRes = await browser.tabs.sendMessage(activeTabId, {
           action: "RESOLVE_NOTE_DOWNLOAD_URL",
-          url: item.url
+          item: item
         });
         if (fetchRes && fetchRes.success && fetchRes.downloadUrl) {
           downloadUrl = fetchRes.downloadUrl;
         } else {
-          console.warn("Could not find download URL for:", item.title);
+          console.warn("Could not find download URL for:", item.title, fetchRes ? fetchRes.error : "");
+          downloadUrl = null;
         }
       } catch (err) {
         console.warn("Error fetching note page for:", item.title, err);
+        downloadUrl = null;
       }
+    }
+
+    if (!downloadUrl) {
+      console.warn("Skipping item without valid download URL:", item.title);
+      failedCount++;
+      continue;
     }
 
     // Prepare filename formatted with module directory

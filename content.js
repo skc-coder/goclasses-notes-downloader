@@ -16,7 +16,6 @@ async function ensureSidebarOpen() {
   const sidebar = document.querySelector("#sidebar, .off-canvas-sidebar, .course-sidebar");
   const toggleBtn = document.querySelector("a.off-canvas-toggle[href='#sidebar'], .off-canvas-toggle");
   
-  // If off-canvas toggle exists and sidebar isn't active/visible, click it
   if (toggleBtn) {
     const isSidebarVisible = sidebar && (
       sidebar.classList.contains("active") ||
@@ -35,21 +34,18 @@ async function ensureSidebarOpen() {
 async function expandAllModules() {
   await ensureSidebarOpen();
 
-  // Find all accordions / module toggle headers
   // Spectre CSS / Spayee structure: .accordion, .accordion-header, input[type="checkbox"][id^="accordion-"]
   const accordionCheckboxes = document.querySelectorAll('.accordion input[type="checkbox"], #sidebar input[type="checkbox"]');
   if (accordionCheckboxes.length > 0) {
-    console.log(`[GOClasses Downloader] Found ${accordionCheckboxes.length} accordion checkboxes, expanding...`);
     accordionCheckboxes.forEach(cb => {
       if (!cb.checked) {
         cb.checked = true;
         cb.dispatchEvent(new Event('change', { bubbles: true }));
       }
     });
-    await sleep(400);
+    await sleep(300);
   }
 
-  // Also click on any accordion headers or summary elements that are closed
   const accordionHeaders = document.querySelectorAll(
     '.accordion-header, .accordion label, #sidebar .accordion-header, .courseItems .accordion, .curriculum-header'
   );
@@ -57,82 +53,96 @@ async function expandAllModules() {
     const accordionBody = header.parentElement ? header.parentElement.querySelector('.accordion-body, div:nth-child(2)') : null;
     if (accordionBody && window.getComputedStyle(accordionBody).display === 'none') {
       header.click();
-      await sleep(100);
+      await sleep(50);
     }
   }
 }
 
-// Scrape course structure and PDF links from the page
+// Extract course structure by traversing all accordions and items
 async function scanCourseNotes() {
   console.log("[GOClasses Downloader] Expanding sidebar modules & scanning...");
   await expandAllModules();
 
   const results = [];
-  const seenIds = new Set();
+  const seenUrls = new Set();
 
-  // Structure in Spayee / Spectre CSS:
-  // Container: #sidebar or .courseItems
-  // Modules: .accordion, div.accordion
-  // Inside accordion: header (module title) & body (items/lectures/notes)
+  // Try extracting course title
+  const titleEl = document.querySelector(".course-title, h1, .header-title");
+  const courseTitle = titleEl ? sanitize(titleEl.innerText.trim()) : "GOClasses_Course";
+
+  // Accordions in Spayee
   const accordions = document.querySelectorAll('#sidebar .accordion, .courseItems .accordion, div.accordion');
 
   if (accordions.length > 0) {
-    console.log(`[GOClasses Downloader] Processing ${accordions.length} accordion modules...`);
-    
     accordions.forEach((acc, accIdx) => {
-      // Find module title
+      // Find module title: often in label or header
       let moduleTitle = "";
-      const headerElem = acc.querySelector('.accordion-header, label, h3, h4, h5, .module-title');
+      const headerElem = acc.querySelector('label, .accordion-header, h3, h4, h5, .module-title, div:first-child');
       if (headerElem) {
-        moduleTitle = sanitize(headerElem.innerText.replace(/^[>»▼▲\s]+/, "").trim());
+        moduleTitle = headerElem.innerText
+          .replace(/^[>»▼▲\s]+/, "")
+          .split("\n")[0]
+          .trim();
       }
-      if (!moduleTitle) {
+      if (!moduleTitle || moduleTitle.length > 80) {
         moduleTitle = `Module_${accIdx + 1}`;
       }
+      moduleTitle = sanitize(moduleTitle);
 
-      // Now find items inside this accordion
-      const items = acc.querySelectorAll('a, .courseItem, .curriculum-item, li, div[data-id], div[id]');
+      // Find all clickable course items in this module
+      // Each lecture or note in Spayee is usually a div or a inside the accordion body
+      const candidateItems = acc.querySelectorAll('a, .courseItem, .curriculum-item, div[onclick], div[data-id], div[class*="item"]');
       
-      items.forEach(item => {
-        const text = (item.innerText || "").trim();
-        const href = item.getAttribute('href') || item.getAttribute('data-href') || "";
+      candidateItems.forEach((el, itemIdx) => {
+        const text = (el.innerText || "").trim();
+        const href = el.getAttribute('href') || el.getAttribute('data-href') || "";
         
-        // Check if this item represents a note or PDF
+        // Skip pure container elements
+        if (el.children.length > 3 && !href) return;
+
         const isNoteOrPdf = (
           href.includes('/pdfs/') ||
           text.toLowerCase().includes('notes') ||
-          text.toLowerCase().includes('annotated notes') ||
+          text.toLowerCase().includes('annotated') ||
           text.toLowerCase().includes('pdf') ||
-          item.querySelector('.icon-bookmark, .material-icons, i[class*="pdf"], i[class*="note"]') !== null
+          el.querySelector('i.icon-bookmark, i.material-icons, i[class*="pdf"], i[class*="note"]') !== null
         );
 
         if (isNoteOrPdf) {
           // Clean title
           let cleanTitle = text
             .replace(/^[>»°•\s]+/, "")
-            .replace(/\n.*/g, "")
+            .split("\n")[0]
             .trim();
           
           if (!cleanTitle || cleanTitle.length > 120) {
-            cleanTitle = "Annotated Notes";
+            cleanTitle = `Annotated Notes ${itemIdx + 1}`;
           }
           cleanTitle = sanitize(cleanTitle);
+
+          // Get unique item identifier or selector so we can click it if needed
+          let elId = el.id ? `#${el.id}` : null;
+          if (!elId && el.getAttribute("data-id")) {
+            elId = `[data-id="${el.getAttribute("data-id")}"]`;
+          }
 
           let fullUrl = href;
           if (fullUrl && !fullUrl.startsWith("http") && !fullUrl.startsWith("#") && !fullUrl.startsWith("javascript")) {
             fullUrl = window.location.origin + fullUrl;
           }
 
-          // Check if direct download or page link
           const isDirectDownload = href.includes('/download');
-          
-          const uniqueKey = fullUrl || `${moduleTitle}_${cleanTitle}`;
-          if (!seenIds.has(uniqueKey)) {
-            seenIds.add(uniqueKey);
+          const key = fullUrl || `${moduleTitle}_${cleanTitle}_${itemIdx}`;
+
+          if (!seenUrls.has(key)) {
+            seenUrls.add(key);
             results.push({
               module: moduleTitle,
               title: cleanTitle,
               url: fullUrl,
+              elementId: elId,
+              itemIndexInModule: itemIdx,
+              accordionIndex: accIdx,
               direct: isDirectDownload
             });
           }
@@ -141,29 +151,7 @@ async function scanCourseNotes() {
     });
   }
 
-  // Supplementary scan: any direct download button or links matching pattern
-  const allDownloadBtns = document.querySelectorAll("a[href*='/pdfs/'][href*='/download'], a#download");
-  allDownloadBtns.forEach((btn, idx) => {
-    let href = btn.getAttribute("href");
-    if (!href.startsWith("http")) href = window.location.origin + href;
-    if (!seenIds.has(href)) {
-      seenIds.add(href);
-      const closestAcc = btn.closest(".accordion");
-      let modName = "General";
-      if (closestAcc) {
-        const h = closestAcc.querySelector(".accordion-header, label");
-        if (h) modName = sanitize(h.innerText.trim());
-      }
-      results.push({
-        module: modName,
-        title: `Note_${idx + 1}`,
-        url: href,
-        direct: true
-      });
-    }
-  });
-
-  // Current page active note if present
+  // If download button is currently active on the page, include it
   const currentDownloadBtn = document.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
   let currentPageNote = null;
   if (currentDownloadBtn) {
@@ -175,7 +163,7 @@ async function scanCourseNotes() {
       const closestAcc = selectedItem ? selectedItem.closest(".accordion") : null;
       let mod = "General";
       if (closestAcc) {
-        const h = closestAcc.querySelector(".accordion-header, label");
+        const h = closestAcc.querySelector("label, .accordion-header");
         if (h) mod = sanitize(h.innerText.trim());
       }
       currentPageNote = {
@@ -188,9 +176,78 @@ async function scanCourseNotes() {
   }
 
   return {
+    courseTitle: courseTitle,
     items: results,
     currentPageNote: currentPageNote
   };
+}
+
+// Click an item in the sidebar, wait for note page to load, and grab the download URL
+async function activateItemAndGetDownloadUrl(item) {
+  console.log("[GOClasses Downloader] Activating item:", item);
+  
+  // Method 1: If direct download URL is already known
+  if (item.url && item.url.includes("/pdfs/") && item.url.includes("/download")) {
+    return item.url;
+  }
+
+  // Method 2: Click the element in the DOM
+  let targetElem = null;
+  if (item.elementId) {
+    targetElem = document.querySelector(item.elementId);
+  }
+  
+  if (!targetElem && typeof item.accordionIndex === "number") {
+    const accordions = document.querySelectorAll('#sidebar .accordion, .courseItems .accordion, div.accordion');
+    const acc = accordions[item.accordionIndex];
+    if (acc) {
+      const candidates = acc.querySelectorAll('a, .courseItem, .curriculum-item, div[onclick], div[data-id], div[class*="item"]');
+      // Find element matching title text
+      for (const c of candidates) {
+        if (c.innerText && c.innerText.includes(item.title.substring(0, 15))) {
+          targetElem = c;
+          break;
+        }
+      }
+      if (!targetElem && candidates[item.itemIndexInModule]) {
+        targetElem = candidates[item.itemIndexInModule];
+      }
+    }
+  }
+
+  if (targetElem) {
+    // Click the element to trigger SPA router navigation
+    console.log("[GOClasses Downloader] Clicking element in sidebar:", targetElem);
+    targetElem.click();
+    
+    // Poll for up to 3 seconds for a#download to update in the DOM
+    const startTime = Date.now();
+    while (Date.now() - startTime < 3500) {
+      await sleep(250);
+      const dlBtn = document.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
+      if (dlBtn && dlBtn.getAttribute("href")) {
+        let href = dlBtn.getAttribute("href");
+        if (!href.startsWith("http")) href = window.location.origin + href;
+        return href;
+      }
+    }
+  }
+
+  // Method 3: Try fetching the item url if it's a valid link
+  if (item.url && item.url.startsWith("http")) {
+    try {
+      const res = await fetch(item.url);
+      const html = await res.text();
+      const match = html.match(/\/s\/courses\/[a-zA-Z0-9_-]+\/pdfs\/[a-zA-Z0-9_-]+\/download/);
+      if (match) {
+        return window.location.origin + match[0];
+      }
+    } catch (e) {
+      console.warn("Fetch error:", e);
+    }
+  }
+
+  return null;
 }
 
 // Listen for messages from popup
@@ -203,36 +260,15 @@ browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
     });
     return true; // async
   } else if (request.action === "RESOLVE_NOTE_DOWNLOAD_URL") {
-    const itemUrl = request.url;
-    if (itemUrl.includes("/pdfs/") && itemUrl.includes("/download")) {
-      sendResponse({ success: true, downloadUrl: itemUrl });
-      return;
-    }
-
-    // Try fetching the page HTML directly to find <a id="download" ... href="/s/courses/.../pdfs/.../download">
-    fetch(itemUrl)
-      .then(res => res.text())
-      .then(html => {
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(html, "text/html");
-        const dlBtn = doc.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
-        if (dlBtn && dlBtn.getAttribute("href")) {
-          let href = dlBtn.getAttribute("href");
-          if (!href.startsWith("http")) href = window.location.origin + href;
-          sendResponse({ success: true, downloadUrl: href });
-        } else {
-          // Fallback regex in HTML: /s/courses/[id]/pdfs/[pdfId]/download
-          const match = html.match(/\/s\/courses\/[a-zA-Z0-9_-]+\/pdfs\/[a-zA-Z0-9_-]+\/download/);
-          if (match) {
-            sendResponse({ success: true, downloadUrl: window.location.origin + match[0] });
-          } else {
-            sendResponse({ success: false, error: "Download link not found in note page" });
-          }
-        }
-      })
-      .catch(err => {
-        sendResponse({ success: false, error: err.message });
-      });
+    activateItemAndGetDownloadUrl(request.item).then(downloadUrl => {
+      if (downloadUrl) {
+        sendResponse({ success: true, downloadUrl: downloadUrl });
+      } else {
+        sendResponse({ success: false, error: "Could not find download link for this note" });
+      }
+    }).catch(err => {
+      sendResponse({ success: false, error: err.message });
+    });
     return true;
   }
 });
