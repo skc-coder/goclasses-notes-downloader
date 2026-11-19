@@ -21,7 +21,6 @@ function updateProgress(done, total) {
   progressFill.style.width = pct + "%";
 }
 
-// Poll background script to display live status even if popup was reopened
 async function checkBackgroundStatus() {
   try {
     const res = await browser.runtime.sendMessage({ action: "GET_QUEUE_STATUS" });
@@ -45,7 +44,7 @@ checkBackgroundStatus();
 statusPollInterval = setInterval(checkBackgroundStatus, 800);
 
 btnScan.addEventListener("click", async () => {
-  setStatus("Expanding modules and scanning sidebar...");
+  setStatus("Scanning course outline for notes...");
   btnScan.disabled = true;
   treeContainer.style.display = "none";
   treeContainer.innerHTML = "";
@@ -77,18 +76,11 @@ btnScan.addEventListener("click", async () => {
       const data = response.data;
       scannedItems = data.items || [];
 
-      if (data.currentPageNote) {
-        const exists = scannedItems.some(i => i.url === data.currentPageNote.url);
-        if (!exists) {
-          scannedItems.unshift(data.currentPageNote);
-        }
-      }
-
       if (scannedItems.length === 0) {
-        setStatus("No notes found in sidebar.", true);
+        setStatus("No PDF notes found in course syllabus.", true);
         btnDownload.disabled = true;
       } else {
-        setStatus(`Found ${scannedItems.length} notes across modules!`);
+        setStatus(`Found ${scannedItems.length} PDF notes organized by module!`);
         btnDownload.disabled = false;
         renderTree(scannedItems);
       }
@@ -131,22 +123,17 @@ function renderTree(items) {
 btnDownload.addEventListener("click", async () => {
   if (scannedItems.length === 0) return;
 
-  const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-  const activeTabId = tabs[0]?.id;
-
-  const subjectFolder = (subfolderInput.value || "GOClasses_Notes")
+  const subjectFolder = (subfolderInput.value || "GOClasses_COA")
     .replace(/[/\\?%*:|"<>]/g, "-")
     .trim();
 
   btnDownload.disabled = true;
   btnScan.disabled = true;
-  setStatus("Download started in background! You can close this popup or click anywhere safely.");
+  setStatus(`Started downloading ${scannedItems.length} notes in background...`);
 
-  // Delegate entire queue execution to the persistent background script
   await browser.runtime.sendMessage({
     action: "START_DOWNLOAD_QUEUE",
     items: scannedItems,
-    subjectFolder: subjectFolder,
-    courseTabId: activeTabId
+    subjectFolder: subjectFolder
   });
 });
