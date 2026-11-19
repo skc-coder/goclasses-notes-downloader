@@ -7,148 +7,187 @@ function sanitize(name) {
     .trim();
 }
 
-// Scrape course structure and PDF links from the page
-function scanCourseNotes() {
-  console.log("[GOClasses Downloader] Scanning course items...");
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
-  // Try to find course title
-  let courseTitle = "";
-  const headerElem = document.querySelector(".course-title, h1, .header-title, .course-name");
-  if (headerElem) {
-    courseTitle = headerElem.innerText.trim();
+// Automatically ensure the sidebar is open
+async function ensureSidebarOpen() {
+  const sidebar = document.querySelector("#sidebar, .off-canvas-sidebar, .course-sidebar");
+  const toggleBtn = document.querySelector("a.off-canvas-toggle[href='#sidebar'], .off-canvas-toggle");
+  
+  // If off-canvas toggle exists and sidebar isn't active/visible, click it
+  if (toggleBtn) {
+    const isSidebarVisible = sidebar && (
+      sidebar.classList.contains("active") ||
+      (window.getComputedStyle(sidebar).display !== "none" &&
+       window.getComputedStyle(sidebar).visibility !== "hidden")
+    );
+    if (!isSidebarVisible) {
+      console.log("[GOClasses Downloader] Opening sidebar via toggle button...");
+      toggleBtn.click();
+      await sleep(400);
+    }
   }
+}
+
+// Automatically expand all collapsed accordion modules so all lecture items are in the DOM
+async function expandAllModules() {
+  await ensureSidebarOpen();
+
+  // Find all accordions / module toggle headers
+  // Spectre CSS / Spayee structure: .accordion, .accordion-header, input[type="checkbox"][id^="accordion-"]
+  const accordionCheckboxes = document.querySelectorAll('.accordion input[type="checkbox"], #sidebar input[type="checkbox"]');
+  if (accordionCheckboxes.length > 0) {
+    console.log(`[GOClasses Downloader] Found ${accordionCheckboxes.length} accordion checkboxes, expanding...`);
+    accordionCheckboxes.forEach(cb => {
+      if (!cb.checked) {
+        cb.checked = true;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    await sleep(400);
+  }
+
+  // Also click on any accordion headers or summary elements that are closed
+  const accordionHeaders = document.querySelectorAll(
+    '.accordion-header, .accordion label, #sidebar .accordion-header, .courseItems .accordion, .curriculum-header'
+  );
+  for (const header of accordionHeaders) {
+    const accordionBody = header.parentElement ? header.parentElement.querySelector('.accordion-body, div:nth-child(2)') : null;
+    if (accordionBody && window.getComputedStyle(accordionBody).display === 'none') {
+      header.click();
+      await sleep(100);
+    }
+  }
+}
+
+// Scrape course structure and PDF links from the page
+async function scanCourseNotes() {
+  console.log("[GOClasses Downloader] Expanding sidebar modules & scanning...");
+  await expandAllModules();
 
   const results = [];
-  
-  // Strategy A: Scan modules/sections in sidebar
-  // Course players commonly use accordion items, section lists, or li items
-  // Let's identify module containers or headings
-  const moduleSelectors = [
-    ".curriculum-item",
-    ".course-section",
-    ".accordion-item",
-    ".chapter-item",
-    ".module-item",
-    ".section-item",
-    "li.section",
-    "div.section"
-  ];
+  const seenIds = new Set();
 
-  // Also look for sidebar links directly
-  const allLinks = Array.from(document.querySelectorAll("a, [role='button'], div.item, li"));
-  
-  let currentModuleName = "General";
-  let moduleCount = 0;
+  // Structure in Spayee / Spectre CSS:
+  // Container: #sidebar or .courseItems
+  // Modules: .accordion, div.accordion
+  // Inside accordion: header (module title) & body (items/lectures/notes)
+  const accordions = document.querySelectorAll('#sidebar .accordion, .courseItems .accordion, div.accordion');
 
-  // Walk through candidate elements in the sidebar or curriculum container
-  const sidebar = document.querySelector("#sidebar, .sidebar, .course-sidebar, .course-outline, .curriculum, body");
-  
-  // Find all elements that either look like module headers or item links
-  const elements = sidebar ? sidebar.querySelectorAll("*") : document.querySelectorAll("*");
-
-  // Track items found to prevent duplicates
-  const seenUrls = new Set();
-
-  // Alternative targeted search:
-  // Find all text or nodes mentioning "Module" or containing collapsible toggles
-  // Also look for links or items with notes / pdf icons / download links
-  
-  // Let's inspect all elements with text or attributes
-  for (const el of elements) {
-    // Check if element is a module header
-    const text = (el.innerText || "").trim();
+  if (accordions.length > 0) {
+    console.log(`[GOClasses Downloader] Processing ${accordions.length} accordion modules...`);
     
-    // Check if this element is specifically a section/module title header
-    const isModuleHeader = (
-      (el.tagName === 'H3' || el.tagName === 'H4' || el.tagName === 'H5' || el.classList.contains('section-title') || el.classList.contains('chapter-title') || el.classList.contains('accordion-toggle') || el.classList.contains('panel-title')) &&
-      text.length > 0 && text.length < 120 &&
-      (text.toLowerCase().includes("module") || text.toLowerCase().includes("chapter") || text.toLowerCase().includes("section"))
-    );
+    accordions.forEach((acc, accIdx) => {
+      // Find module title
+      let moduleTitle = "";
+      const headerElem = acc.querySelector('.accordion-header, label, h3, h4, h5, .module-title');
+      if (headerElem) {
+        moduleTitle = sanitize(headerElem.innerText.replace(/^[>»▼▲\s]+/, "").trim());
+      }
+      if (!moduleTitle) {
+        moduleTitle = `Module_${accIdx + 1}`;
+      }
 
-    if (isModuleHeader && text !== currentModuleName) {
-      currentModuleName = sanitize(text.split("\n")[0]);
-      continue;
-    }
+      // Now find items inside this accordion
+      const items = acc.querySelectorAll('a, .courseItem, .curriculum-item, li, div[data-id], div[id]');
+      
+      items.forEach(item => {
+        const text = (item.innerText || "").trim();
+        const href = item.getAttribute('href') || item.getAttribute('data-href') || "";
+        
+        // Check if this item represents a note or PDF
+        const isNoteOrPdf = (
+          href.includes('/pdfs/') ||
+          text.toLowerCase().includes('notes') ||
+          text.toLowerCase().includes('annotated notes') ||
+          text.toLowerCase().includes('pdf') ||
+          item.querySelector('.icon-bookmark, .material-icons, i[class*="pdf"], i[class*="note"]') !== null
+        );
 
-    // Check if element is a link or item for notes
-    // User mentioned:
-    // "Annotated Notes -Fixed Point Representation"
-    // "download button <a id='download' class='btn btn-sm btn-link tooltip tooltip-left' data-tooltip='Download' href='/s/courses/.../pdfs/.../download' target='_blank'>"
-    // Also the sidebar item itself may have href or data-id or navigate to the notes view
-    let href = el.getAttribute("href") || el.getAttribute("data-href") || "";
-    
-    // Case 1: Direct PDF download link or item link
-    const isPdfDownload = href.includes("/pdfs/") && href.includes("/download");
-    const isNoteItem = (
-      el.tagName === 'A' && (
-        href.includes("/pdfs/") ||
-        href.includes("/notes") ||
-        href.includes("/materials") ||
-        text.toLowerCase().includes("annotated notes") ||
-        text.toLowerCase().includes("notes")
-      )
-    );
+        if (isNoteOrPdf) {
+          // Clean title
+          let cleanTitle = text
+            .replace(/^[>»°•\s]+/, "")
+            .replace(/\n.*/g, "")
+            .trim();
+          
+          if (!cleanTitle || cleanTitle.length > 120) {
+            cleanTitle = "Annotated Notes";
+          }
+          cleanTitle = sanitize(cleanTitle);
 
-    if (isPdfDownload) {
-      const fullUrl = href.startsWith("http") ? href : window.location.origin + href;
-      if (!seenUrls.has(fullUrl)) {
-        seenUrls.add(fullUrl);
-        let noteTitle = text.replace(/download/i, "").trim() || "Annotated Notes";
-        if (noteTitle.length === 0 || noteTitle.length > 100) {
-          noteTitle = "Annotated Notes";
+          let fullUrl = href;
+          if (fullUrl && !fullUrl.startsWith("http") && !fullUrl.startsWith("#") && !fullUrl.startsWith("javascript")) {
+            fullUrl = window.location.origin + fullUrl;
+          }
+
+          // Check if direct download or page link
+          const isDirectDownload = href.includes('/download');
+          
+          const uniqueKey = fullUrl || `${moduleTitle}_${cleanTitle}`;
+          if (!seenIds.has(uniqueKey)) {
+            seenIds.add(uniqueKey);
+            results.push({
+              module: moduleTitle,
+              title: cleanTitle,
+              url: fullUrl,
+              direct: isDirectDownload
+            });
+          }
         }
-        results.push({
-          module: currentModuleName,
-          title: sanitize(noteTitle),
-          url: fullUrl,
-          direct: true
-        });
-      }
-    } else if (isNoteItem && href && !href.startsWith("#") && !href.startsWith("javascript")) {
-      const fullUrl = href.startsWith("http") ? href : window.location.origin + href;
-      if (!seenUrls.has(fullUrl)) {
-        seenUrls.add(fullUrl);
-        results.push({
-          module: currentModuleName,
-          title: sanitize(text.split("\n")[0]),
-          url: fullUrl,
-          direct: false
-        });
-      }
-    }
+      });
+    });
   }
 
-  // If download button is currently present on the active page (the currently viewed note)
+  // Supplementary scan: any direct download button or links matching pattern
+  const allDownloadBtns = document.querySelectorAll("a[href*='/pdfs/'][href*='/download'], a#download");
+  allDownloadBtns.forEach((btn, idx) => {
+    let href = btn.getAttribute("href");
+    if (!href.startsWith("http")) href = window.location.origin + href;
+    if (!seenIds.has(href)) {
+      seenIds.add(href);
+      const closestAcc = btn.closest(".accordion");
+      let modName = "General";
+      if (closestAcc) {
+        const h = closestAcc.querySelector(".accordion-header, label");
+        if (h) modName = sanitize(h.innerText.trim());
+      }
+      results.push({
+        module: modName,
+        title: `Note_${idx + 1}`,
+        url: href,
+        direct: true
+      });
+    }
+  });
+
+  // Current page active note if present
   const currentDownloadBtn = document.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
   let currentPageNote = null;
   if (currentDownloadBtn) {
-    const activeHref = currentDownloadBtn.getAttribute("href");
+    let activeHref = currentDownloadBtn.getAttribute("href");
     if (activeHref) {
-      const fullActiveUrl = activeHref.startsWith("http") ? activeHref : window.location.origin + activeHref;
-      // Get title from active lecture/item in sidebar or page
-      const activeItem = document.querySelector(".active, .current, .selected, h2, h1");
-      const activeTitle = activeItem ? activeItem.innerText.trim().split("\n")[0] : "Current Note";
+      if (!activeHref.startsWith("http")) activeHref = window.location.origin + activeHref;
+      const selectedItem = document.querySelector(".courseItems .selected, #sidebar .selected, .active");
+      const title = selectedItem ? selectedItem.innerText.split("\n")[0] : "Current Note";
+      const closestAcc = selectedItem ? selectedItem.closest(".accordion") : null;
+      let mod = "General";
+      if (closestAcc) {
+        const h = closestAcc.querySelector(".accordion-header, label");
+        if (h) mod = sanitize(h.innerText.trim());
+      }
       currentPageNote = {
-        module: currentModuleName || "Current Module",
-        title: sanitize(activeTitle),
-        url: fullActiveUrl,
+        module: mod,
+        title: sanitize(title),
+        url: activeHref,
         direct: true
       };
     }
   }
 
-  // Also query Spayee / Graphy API / window state if present!
-  // Spayee / Graphy is the LMS platform powering goclasses.in (very standard structure)
-  // They store course curriculum in window.__INITIAL_STATE__ or similar objects
-  let stateItems = [];
-  try {
-    if (window.courseData || window.__INITIAL_STATE__ || window.spayeeData) {
-      console.log("[GOClasses Downloader] LMS state object found");
-    }
-  } catch (e) {}
-
   return {
-    courseTitle: sanitize(courseTitle) || "GOClasses",
     items: results,
     currentPageNote: currentPageNote
   };
@@ -157,33 +196,43 @@ function scanCourseNotes() {
 // Listen for messages from popup
 browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "SCAN_NOTES") {
-    const data = scanCourseNotes();
-    sendResponse({ success: true, data: data });
-  } else if (request.action === "FETCH_PDF_URL_FROM_PAGE") {
-    // If an item needs to be fetched by opening or fetching HTML to find a#download
-    fetch(request.url)
-      .then(r => r.text())
+    scanCourseNotes().then(data => {
+      sendResponse({ success: true, data: data });
+    }).catch(err => {
+      sendResponse({ success: false, error: err.message });
+    });
+    return true; // async
+  } else if (request.action === "RESOLVE_NOTE_DOWNLOAD_URL") {
+    const itemUrl = request.url;
+    if (itemUrl.includes("/pdfs/") && itemUrl.includes("/download")) {
+      sendResponse({ success: true, downloadUrl: itemUrl });
+      return;
+    }
+
+    // Try fetching the page HTML directly to find <a id="download" ... href="/s/courses/.../pdfs/.../download">
+    fetch(itemUrl)
+      .then(res => res.text())
       .then(html => {
         const parser = new DOMParser();
         const doc = parser.parseFromString(html, "text/html");
-        const downloadBtn = doc.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
-        if (downloadBtn && downloadBtn.getAttribute("href")) {
-          let href = downloadBtn.getAttribute("href");
+        const dlBtn = doc.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
+        if (dlBtn && dlBtn.getAttribute("href")) {
+          let href = dlBtn.getAttribute("href");
           if (!href.startsWith("http")) href = window.location.origin + href;
           sendResponse({ success: true, downloadUrl: href });
         } else {
-          // Check for iframe or embedded PDF viewer
-          const iframe = doc.querySelector("iframe[src*='pdf'], embed[src*='pdf'], object[data*='pdf']");
-          if (iframe) {
-            let src = iframe.getAttribute("src") || iframe.getAttribute("data");
-            if (!src.startsWith("http")) src = window.location.origin + src;
-            sendResponse({ success: true, downloadUrl: src });
+          // Fallback regex in HTML: /s/courses/[id]/pdfs/[pdfId]/download
+          const match = html.match(/\/s\/courses\/[a-zA-Z0-9_-]+\/pdfs\/[a-zA-Z0-9_-]+\/download/);
+          if (match) {
+            sendResponse({ success: true, downloadUrl: window.location.origin + match[0] });
           } else {
-            sendResponse({ success: false, error: "Download link not found in page" });
+            sendResponse({ success: false, error: "Download link not found in note page" });
           }
         }
       })
-      .catch(err => sendResponse({ success: false, error: err.message }));
-    return true; // asynchronous response
+      .catch(err => {
+        sendResponse({ success: false, error: err.message });
+      });
+    return true;
   }
 });

@@ -131,10 +131,10 @@ btnDownload.addEventListener("click", async () => {
     let downloadUrl = item.url;
 
     // If item link is a page instead of direct pdf download link, fetch download link from it
-    if (!item.direct) {
+    if (!item.direct && item.url) {
       try {
         const fetchRes = await browser.tabs.sendMessage(activeTabId, {
-          action: "FETCH_PDF_URL_FROM_PAGE",
+          action: "RESOLVE_NOTE_DOWNLOAD_URL",
           url: item.url
         });
         if (fetchRes && fetchRes.success && fetchRes.downloadUrl) {
