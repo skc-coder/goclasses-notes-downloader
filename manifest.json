@@ -1,0 +1,28 @@
+{
+  "manifest_version": 2,
+  "name": "GO Classes Notes Downloader",
+  "version": "1.0.0",
+  "description": "Scrapes and batch downloads course PDF notes from GO Classes arranged cleanly in Module folders.",
+  "permissions": [
+    "downloads",
+    "activeTab",
+    "https://www.goclasses.in/*",
+    "<all_urls>"
+  ],
+  "browser_action": {
+    "default_popup": "popup.html",
+    "default_title": "GO Classes Notes Downloader"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.goclasses.in/s/courses/*/take*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "goclasses-notes-downloader@skc.local"
+    }
+  }
+}
