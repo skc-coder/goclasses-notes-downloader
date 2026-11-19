@@ -12,3 +12,12 @@
   2. Implemented `config.ini` for authentication cookies, concurrency, base path (`/mnt/storage/go classes annotated notes`), and options.
   3. Upgraded `download_all_notes.py` to support downloading all 21 courses sequentially with progress reporting, resume capability (skipping already downloaded files), multi-worker thread pool downloaders, and clean error handling for dead links (like 404 Spayee assets).
   4. Updated documentation in `README.md` with single copy-paste execution instructions.
+
+## [2026-11-19 09:29:00 IST] Serial Numbering per Module and per Annotated PDF
+- **GitHub Issue**: [#2](https://github.com/skc-coder/goclasses-notes-downloader/issues/2) - Add serial numbers (Sr No) to module folders and annotated PDF filenames
+- **User Request**:
+  - Add serial numbers to both module folders (`MM. <Module Name>`) and each annotated PDF note (`NN. <Title>.pdf`) so they appear in natural syllabus order in file managers.
+- **AI Action**:
+  - Updated `download_all_notes.py` to prefix two-digit zero-padded serial numbers to module directory names (`01. Module Name`) and to each note (`01. Annotated Notes...`).
+  - Automatically migrated previously downloaded notes for *Computer Organization and Architecture* and *Algorithms* into the new numbering schema without needing re-downloads.
+  - Verified fast skip check functions seamlessly with the numbered schema.

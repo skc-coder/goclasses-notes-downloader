@@ -5,7 +5,8 @@ Downloads all course notes and annotated PDFs across all subjects in the
 GO Classes GATE CSE package directly into structured directories on disk.
 
 Directory Structure:
-  <target_base_dir>/<Subject Name>/<Module Name>/<Title>.pdf
+  <target_base_dir>/<Subject Name>/<MM. Module Name>/<NN. Title>.pdf
+where MM is module serial number and NN is note serial number.
 """
 
 import os
@@ -129,7 +130,9 @@ def get_course_items(course_id, headers):
     soup = BeautifulSoup(html, "html.parser")
     items = soup.find_all(class_=lambda c: c and "courseItem" in c)
 
-    current_module = "General"
+    module_idx = 0
+    current_module = "01. General"
+    mod_pdf_idx = 0
     notes = []
     seen = set()
 
@@ -139,17 +142,24 @@ def get_course_items(course_id, headers):
         did = it.get("data-id")
 
         if dtype == "label" and dtitle:
-            current_module = sanitize(dtitle)
+            module_idx += 1
+            clean_title = sanitize(dtitle)
+            current_module = f"{module_idx:02d}. {clean_title}"
+            mod_pdf_idx = 0
         elif dtype == "pdf" and did:
             if did not in seen:
                 seen.add(did)
-                title = sanitize(dtitle) if dtitle else f"Annotated Notes {len(notes)+1}"
+                mod_pdf_idx += 1
+                raw_title = sanitize(dtitle) if dtitle else f"Annotated Notes {mod_pdf_idx}"
+                # Format PDF title with serial number prefix
+                numbered_title = f"{mod_pdf_idx:02d}. {raw_title}"
                 download_url = f"https://www.goclasses.in/s/courses/{course_id}/pdfs/{did}/download"
                 notes.append({
                     "course_id": course_id,
                     "pdf_id": did,
                     "module": current_module,
-                    "title": title,
+                    "title": numbered_title,
+                    "raw_title": raw_title,
                     "download_url": download_url
                 })
 
