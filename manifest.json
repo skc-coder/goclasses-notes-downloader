@@ -1,14 +1,16 @@
 {
   "manifest_version": 2,
   "name": "GO Classes Notes Downloader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Scrapes and batch downloads course PDF notes from GO Classes arranged cleanly in Module folders.",
   "permissions": [
     "downloads",
-    "activeTab",
-    "https://www.goclasses.in/*",
+    "tabs",
     "<all_urls>"
   ],
+  "background": {
+    "scripts": ["background.js"]
+  },
   "browser_action": {
     "default_popup": "popup.html",
     "default_title": "GO Classes Notes Downloader"

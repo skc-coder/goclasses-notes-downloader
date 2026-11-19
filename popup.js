@@ -1,4 +1,5 @@
 let scannedItems = [];
+let statusPollInterval = null;
 
 const btnScan = document.getElementById("btn-scan");
 const btnDownload = document.getElementById("btn-download");
@@ -14,13 +15,37 @@ function setStatus(text, isError = false) {
 }
 
 function updateProgress(done, total) {
+  if (total <= 0) return;
   progressWrap.style.display = "block";
   const pct = Math.round((done / total) * 100);
   progressFill.style.width = pct + "%";
 }
 
+// Poll background script to display live status even if popup was reopened
+async function checkBackgroundStatus() {
+  try {
+    const res = await browser.runtime.sendMessage({ action: "GET_QUEUE_STATUS" });
+    if (res && res.success) {
+      if (res.isDownloading) {
+        btnDownload.disabled = true;
+        btnScan.disabled = true;
+        setStatus(res.progress.statusText);
+        updateProgress(res.progress.done, res.progress.total);
+      } else if (res.progress.statusText && res.progress.statusText !== "Ready") {
+        setStatus(res.progress.statusText);
+        if (res.progress.total > 0) {
+          updateProgress(res.progress.done, res.progress.total);
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+checkBackgroundStatus();
+statusPollInterval = setInterval(checkBackgroundStatus, 800);
+
 btnScan.addEventListener("click", async () => {
-  setStatus("Scanning page sidebar for notes...");
+  setStatus("Expanding modules and scanning sidebar...");
   btnScan.disabled = true;
   treeContainer.style.display = "none";
   treeContainer.innerHTML = "";
@@ -40,12 +65,10 @@ btnScan.addEventListener("click", async () => {
       return;
     }
 
-    // Try messaging content script
     let response;
     try {
       response = await browser.tabs.sendMessage(tab.id, { action: "SCAN_NOTES" });
     } catch (e) {
-      // Content script might need to be injected manually
       await browser.tabs.executeScript(tab.id, { file: "content.js" });
       response = await browser.tabs.sendMessage(tab.id, { action: "SCAN_NOTES" });
     }
@@ -53,8 +76,7 @@ btnScan.addEventListener("click", async () => {
     if (response && response.success) {
       const data = response.data;
       scannedItems = data.items || [];
-      
-      // If current page note was found and not already in items, prepend or add
+
       if (data.currentPageNote) {
         const exists = scannedItems.some(i => i.url === data.currentPageNote.url);
         if (!exists) {
@@ -63,7 +85,7 @@ btnScan.addEventListener("click", async () => {
       }
 
       if (scannedItems.length === 0) {
-        setStatus("No notes found. Make sure the sidebar is expanded.", true);
+        setStatus("No notes found in sidebar.", true);
         btnDownload.disabled = true;
       } else {
         setStatus(`Found ${scannedItems.length} notes across modules!`);
@@ -84,7 +106,6 @@ function renderTree(items) {
   treeContainer.innerHTML = "";
   treeContainer.style.display = "block";
 
-  // Group by module
   const groups = {};
   for (const it of items) {
     const mod = it.module || "General";
@@ -110,75 +131,22 @@ function renderTree(items) {
 btnDownload.addEventListener("click", async () => {
   if (scannedItems.length === 0) return;
 
-  btnDownload.disabled = true;
-  btnScan.disabled = true;
-  updateProgress(0, scannedItems.length);
+  const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+  const activeTabId = tabs[0]?.id;
 
   const subjectFolder = (subfolderInput.value || "GOClasses_Notes")
     .replace(/[/\\?%*:|"<>]/g, "-")
     .trim();
 
-  let downloadedCount = 0;
-  let failedCount = 0;
+  btnDownload.disabled = true;
+  btnScan.disabled = true;
+  setStatus("Download started in background! You can close this popup or click anywhere safely.");
 
-  const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-  const activeTabId = tabs[0]?.id;
-
-  for (let i = 0; i < scannedItems.length; i++) {
-    const item = scannedItems[i];
-    setStatus(`[${i + 1}/${scannedItems.length}] Processing: ${item.title}...`);
-
-    let downloadUrl = item.url;
-
-    // If item link is a page instead of direct pdf download link, fetch download link from it
-    if (!item.direct) {
-      try {
-        const fetchRes = await browser.tabs.sendMessage(activeTabId, {
-          action: "RESOLVE_NOTE_DOWNLOAD_URL",
-          item: item
-        });
-        if (fetchRes && fetchRes.success && fetchRes.downloadUrl) {
-          downloadUrl = fetchRes.downloadUrl;
-        } else {
-          console.warn("Could not find download URL for:", item.title, fetchRes ? fetchRes.error : "");
-          downloadUrl = null;
-        }
-      } catch (err) {
-        console.warn("Error fetching note page for:", item.title, err);
-        downloadUrl = null;
-      }
-    }
-
-    if (!downloadUrl) {
-      console.warn("Skipping item without valid download URL:", item.title);
-      failedCount++;
-      continue;
-    }
-
-    // Prepare filename formatted with module directory
-    const modClean = (item.module || "General").replace(/[/\\?%*:|"<>]/g, "-").trim();
-    const titleClean = (item.title || `Note_${i+1}`).replace(/[/\\?%*:|"<>]/g, "-").trim();
-    const finalFilename = `${subjectFolder}/${modClean}/${titleClean}.pdf`;
-
-    try {
-      await browser.downloads.download({
-        url: downloadUrl,
-        filename: finalFilename,
-        conflictAction: "uniquify",
-        saveAs: false
-      });
-      downloadedCount++;
-    } catch (dlErr) {
-      console.error("Download error:", dlErr);
-      failedCount++;
-    }
-
-    updateProgress(i + 1, scannedItems.length);
-    // Slight pause to avoid overloading download queue
-    await new Promise(r => setTimeout(r, 350));
-  }
-
-  setStatus(`Completed! Downloaded: ${downloadedCount}, Failed: ${failedCount}. Saved in '${subjectFolder}/'`);
-  btnDownload.disabled = false;
-  btnScan.disabled = false;
+  // Delegate entire queue execution to the persistent background script
+  await browser.runtime.sendMessage({
+    action: "START_DOWNLOAD_QUEUE",
+    items: scannedItems,
+    subjectFolder: subjectFolder,
+    courseTabId: activeTabId
+  });
 });
