@@ -34,7 +34,6 @@ async function ensureSidebarOpen() {
 async function expandAllModules() {
   await ensureSidebarOpen();
 
-  // Spectre CSS / Spayee structure: .accordion, .accordion-header, input[type="checkbox"][id^="accordion-"]
   const accordionCheckboxes = document.querySelectorAll('.accordion input[type="checkbox"], #sidebar input[type="checkbox"]');
   if (accordionCheckboxes.length > 0) {
     accordionCheckboxes.forEach(cb => {
@@ -58,24 +57,21 @@ async function expandAllModules() {
   }
 }
 
-// Extract course structure by traversing all accordions and items
+// Scan course items
 async function scanCourseNotes() {
   console.log("[GOClasses Downloader] Expanding sidebar modules & scanning...");
   await expandAllModules();
 
   const results = [];
-  const seenUrls = new Set();
+  const seenIds = new Set();
 
-  // Try extracting course title
   const titleEl = document.querySelector(".course-title, h1, .header-title");
   const courseTitle = titleEl ? sanitize(titleEl.innerText.trim()) : "GOClasses_Course";
 
-  // Accordions in Spayee
   const accordions = document.querySelectorAll('#sidebar .accordion, .courseItems .accordion, div.accordion');
 
   if (accordions.length > 0) {
     accordions.forEach((acc, accIdx) => {
-      // Find module title: often in label or header
       let moduleTitle = "";
       const headerElem = acc.querySelector('label, .accordion-header, h3, h4, h5, .module-title, div:first-child');
       if (headerElem) {
@@ -90,14 +86,12 @@ async function scanCourseNotes() {
       moduleTitle = sanitize(moduleTitle);
 
       // Find all clickable course items in this module
-      // Each lecture or note in Spayee is usually a div or a inside the accordion body
       const candidateItems = acc.querySelectorAll('a, .courseItem, .curriculum-item, div[onclick], div[data-id], div[class*="item"]');
       
       candidateItems.forEach((el, itemIdx) => {
         const text = (el.innerText || "").trim();
         const href = el.getAttribute('href') || el.getAttribute('data-href') || "";
         
-        // Skip pure container elements
         if (el.children.length > 3 && !href) return;
 
         const isNoteOrPdf = (
@@ -109,7 +103,6 @@ async function scanCourseNotes() {
         );
 
         if (isNoteOrPdf) {
-          // Clean title
           let cleanTitle = text
             .replace(/^[>»°•\s]+/, "")
             .split("\n")[0]
@@ -120,11 +113,9 @@ async function scanCourseNotes() {
           }
           cleanTitle = sanitize(cleanTitle);
 
-          // Get unique item identifier or selector so we can click it if needed
-          let elId = el.id ? `#${el.id}` : null;
-          if (!elId && el.getAttribute("data-id")) {
-            elId = `[data-id="${el.getAttribute("data-id")}"]`;
-          }
+          // Assign a unique attribute to the element directly in DOM so we can reliably find and click it
+          const uniqueDomId = `goclasses-note-${accIdx}-${itemIdx}`;
+          el.setAttribute("data-gcdl-id", uniqueDomId);
 
           let fullUrl = href;
           if (fullUrl && !fullUrl.startsWith("http") && !fullUrl.startsWith("#") && !fullUrl.startsWith("javascript")) {
@@ -134,15 +125,13 @@ async function scanCourseNotes() {
           const isDirectDownload = href.includes('/download');
           const key = fullUrl || `${moduleTitle}_${cleanTitle}_${itemIdx}`;
 
-          if (!seenUrls.has(key)) {
-            seenUrls.add(key);
+          if (!seenIds.has(key)) {
+            seenIds.add(key);
             results.push({
               module: moduleTitle,
               title: cleanTitle,
               url: fullUrl,
-              elementId: elId,
-              itemIndexInModule: itemIdx,
-              accordionIndex: accIdx,
+              domMarkerId: uniqueDomId,
               direct: isDirectDownload
             });
           }
@@ -151,106 +140,111 @@ async function scanCourseNotes() {
     });
   }
 
-  // If download button is currently active on the page, include it
-  const currentDownloadBtn = document.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
-  let currentPageNote = null;
-  if (currentDownloadBtn) {
-    let activeHref = currentDownloadBtn.getAttribute("href");
-    if (activeHref) {
-      if (!activeHref.startsWith("http")) activeHref = window.location.origin + activeHref;
-      const selectedItem = document.querySelector(".courseItems .selected, #sidebar .selected, .active");
-      const title = selectedItem ? selectedItem.innerText.split("\n")[0] : "Current Note";
-      const closestAcc = selectedItem ? selectedItem.closest(".accordion") : null;
-      let mod = "General";
-      if (closestAcc) {
-        const h = closestAcc.querySelector("label, .accordion-header");
-        if (h) mod = sanitize(h.innerText.trim());
-      }
-      currentPageNote = {
-        module: mod,
-        title: sanitize(title),
-        url: activeHref,
-        direct: true
-      };
-    }
-  }
-
   return {
     courseTitle: courseTitle,
-    items: results,
-    currentPageNote: currentPageNote
+    items: results
   };
 }
 
-// Click an item in the sidebar, wait for note page to load, and grab the download URL
+// Find download button element in DOM
+function findDownloadButton() {
+  return document.querySelector(
+    "a#download, #download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download'], a i.material-icons"
+  );
+}
+
+// Extract download URL from button element
+function getHrefFromDownloadButton(btn) {
+  if (!btn) return null;
+  let target = btn;
+  if (btn.tagName !== 'A') {
+    target = btn.closest('a') || btn;
+  }
+  let href = target.getAttribute('href') || target.getAttribute('data-href');
+  if (href && href !== '#' && !href.startsWith('javascript')) {
+    if (!href.startsWith('http')) {
+      href = window.location.origin + href;
+    }
+    return href;
+  }
+  return null;
+}
+
+// Click note in sidebar, wait for view, and click/extract #download
 async function activateItemAndGetDownloadUrl(item) {
-  console.log("[GOClasses Downloader] Activating item:", item);
-  
-  // Method 1: If direct download URL is already known
-  if (item.url && item.url.includes("/pdfs/") && item.url.includes("/download")) {
-    return item.url;
+  console.log("[GOClasses Content] Activating item:", item.title);
+
+  // 1. Locate the sidebar note element using the assigned data-gcdl-id marker
+  let targetElem = null;
+  if (item.domMarkerId) {
+    targetElem = document.querySelector(`[data-gcdl-id="${item.domMarkerId}"]`);
   }
 
-  // Method 2: Click the element in the DOM
-  let targetElem = null;
-  if (item.elementId) {
-    targetElem = document.querySelector(item.elementId);
-  }
-  
-  if (!targetElem && typeof item.accordionIndex === "number") {
-    const accordions = document.querySelectorAll('#sidebar .accordion, .courseItems .accordion, div.accordion');
-    const acc = accordions[item.accordionIndex];
-    if (acc) {
-      const candidates = acc.querySelectorAll('a, .courseItem, .curriculum-item, div[onclick], div[data-id], div[class*="item"]');
-      // Find element matching title text
-      for (const c of candidates) {
-        if (c.innerText && c.innerText.includes(item.title.substring(0, 15))) {
-          targetElem = c;
-          break;
-        }
-      }
-      if (!targetElem && candidates[item.itemIndexInModule]) {
-        targetElem = candidates[item.itemIndexInModule];
+  // Fallback find by text content
+  if (!targetElem) {
+    const allItems = document.querySelectorAll('#sidebar a, #sidebar .courseItem, .courseItems a, .courseItems div');
+    for (const el of allItems) {
+      if (el.innerText && el.innerText.trim().startsWith(item.title.substring(0, 15))) {
+        targetElem = el;
+        break;
       }
     }
   }
 
   if (targetElem) {
-    // Click the element to trigger SPA router navigation
-    console.log("[GOClasses Downloader] Clicking element in sidebar:", targetElem);
+    console.log("[GOClasses Content] Clicking sidebar note element:", targetElem);
+    // Dispatch full mouse click sequence to satisfy SPA listeners
+    targetElem.scrollIntoView({ block: 'nearest' });
+    targetElem.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    targetElem.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     targetElem.click();
-    
-    // Poll for up to 3 seconds for a#download to update in the DOM
-    const startTime = Date.now();
-    while (Date.now() - startTime < 3500) {
-      await sleep(250);
-      const dlBtn = document.querySelector("a#download, a[data-tooltip='Download'], a[href*='/pdfs/'][href*='/download']");
-      if (dlBtn && dlBtn.getAttribute("href")) {
-        let href = dlBtn.getAttribute("href");
-        if (!href.startsWith("http")) href = window.location.origin + href;
-        return href;
+  }
+
+  // 2. Poll for download button to appear/update with href
+  const startTime = Date.now();
+  let foundUrl = null;
+
+  while (Date.now() - startTime < 4000) {
+    await sleep(200);
+
+    const btn = findDownloadButton();
+    if (btn) {
+      const href = getHrefFromDownloadButton(btn);
+      if (href && href.includes('/download')) {
+        foundUrl = href;
+        console.log("[GOClasses Content] Found download href from #download:", foundUrl);
+        break;
       }
+      
+      // If button has no href or href='#', it uses an onclick listener! Let's click it!
+      // When clicked, it might open window.open(...) or navigate
+      // Let's hook or trigger click
     }
   }
 
-  // Method 3: Try fetching the item url if it's a valid link
-  if (item.url && item.url.startsWith("http")) {
-    try {
-      const res = await fetch(item.url);
-      const html = await res.text();
-      const match = html.match(/\/s\/courses\/[a-zA-Z0-9_-]+\/pdfs\/[a-zA-Z0-9_-]+\/download/);
-      if (match) {
-        return window.location.origin + match[0];
-      }
-    } catch (e) {
-      console.warn("Fetch error:", e);
-    }
+  // 3. If found download URL, return it
+  if (foundUrl) {
+    return foundUrl;
+  }
+
+  // 4. If button exists but has no direct href, trigger click on #download directly!
+  const dlBtn = findDownloadButton();
+  if (dlBtn) {
+    console.log("[GOClasses Content] Triggering click directly on download button:", dlBtn);
+    let clickTarget = dlBtn.tagName === 'A' ? dlBtn : (dlBtn.closest('a') || dlBtn);
+    
+    // In case the click opens a new tab via window.open, let's also trigger click
+    clickTarget.click();
+    await sleep(500);
+
+    const hrefAfterClick = getHrefFromDownloadButton(clickTarget);
+    if (hrefAfterClick) return hrefAfterClick;
   }
 
   return null;
 }
 
-// Listen for messages from popup
+// Listen for messages from popup / background
 browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "SCAN_NOTES") {
     scanCourseNotes().then(data => {
@@ -264,7 +258,7 @@ browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
       if (downloadUrl) {
         sendResponse({ success: true, downloadUrl: downloadUrl });
       } else {
-        sendResponse({ success: false, error: "Could not find download link for this note" });
+        sendResponse({ success: false, error: "Download link not found on note page" });
       }
     }).catch(err => {
       sendResponse({ success: false, error: err.message });
