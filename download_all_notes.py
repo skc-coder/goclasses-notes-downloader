@@ -14,7 +14,9 @@ import urllib.error
 from bs4 import BeautifulSoup
 
 # Target directory
-TARGET_DIR = "/mnt/storage/go classes annotated notes"
+TARGET_BASE_DIR = "/mnt/storage/go classes annotated notes"
+SUBJECT_NAME = "Computer Organization and Architecture"
+TARGET_DIR = os.path.join(TARGET_BASE_DIR, SUBJECT_NAME)
 COURSE_PAGE_URL = "https://www.goclasses.in/s/courses/65562af7e4b0a2a329e8d5e0/take"
 
 # Active session cookies provided
