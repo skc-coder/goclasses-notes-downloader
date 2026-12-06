@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import time
+import shutil
 import argparse
 import configparser
 import urllib.request
@@ -232,6 +233,16 @@ def get_course_items(course_id, headers):
 
     return notes
 
+def wait_for_disk_space(path, min_free_mb=500):
+    """Pause downloading if free disk space drops below min_free_mb."""
+    min_bytes = min_free_mb * 1024 * 1024
+    warned = False
+    while shutil.disk_usage(path).free < min_bytes:
+        if not warned:
+            print(f"[!] Low disk space (<{min_free_mb} MB free). Waiting for uploader to free space...")
+            warned = True
+        time.sleep(5)
+
 def process_single_note(note, subject_dir, headers):
     mod_dir = os.path.join(subject_dir, note["module"])
     file_path = os.path.join(mod_dir, f"{note['title']}.pdf")
@@ -239,6 +250,8 @@ def process_single_note(note, subject_dir, headers):
     # Fast skip check before resolving CDN redirect
     if os.path.exists(file_path) and os.path.getsize(file_path) > 1024:
         return ("skipped", note, file_path, None)
+
+    wait_for_disk_space(subject_dir)
 
     if note.get("is_direct_pdf"):
         res = download_file(note["download_url"], file_path, headers.get("User-Agent"), headers=headers)
