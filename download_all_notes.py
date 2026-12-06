@@ -235,6 +235,7 @@ def get_course_items(course_id, headers):
 
 def wait_for_disk_space(path, min_free_mb=500):
     """Pause downloading if free disk space drops below min_free_mb."""
+    os.makedirs(path, exist_ok=True)
     min_bytes = min_free_mb * 1024 * 1024
     warned = False
     while shutil.disk_usage(path).free < min_bytes:
