@@ -17,6 +17,7 @@ import argparse
 import configparser
 import urllib.request
 import urllib.error
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from bs4 import BeautifulSoup
 
@@ -98,12 +99,13 @@ def resolve_cdn_url(download_url, headers):
     except Exception:
         return None
 
-def download_file(url, target_path, user_agent):
+def download_file(url, target_path, user_agent, headers=None):
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     if os.path.exists(target_path) and os.path.getsize(target_path) > 1024:
         return "skipped"
 
-    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    req_headers = headers if headers is not None else {"User-Agent": user_agent}
+    req = urllib.request.Request(url, headers=req_headers)
     try:
         with urllib.request.urlopen(req, timeout=45) as resp, open(target_path, 'wb') as out:
             data = resp.read()
@@ -116,6 +118,68 @@ def download_file(url, target_path, user_agent):
             except OSError:
                 pass
         return f"error: {e}"
+
+def normalize_pdf_url(href):
+    """Normalize relative/unencoded PDF URLs from article HTML."""
+    full = urllib.parse.urljoin("https://www.goclasses.in", href.strip())
+    parsed = urllib.parse.urlsplit(full)
+    encoded_path = urllib.parse.quote(parsed.path, safe="/%")
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, encoded_path, parsed.query, parsed.fragment))
+
+def get_article_pdfs(course_id, article_id, current_module, headers):
+    """Fetch an article item and extract any embedded direct PDF links."""
+    article_url = f"https://www.goclasses.in/s/courses/{course_id}/articles/{article_id}/get"
+    req = urllib.request.Request(article_url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            html = resp.read().decode('utf-8', errors='ignore')
+    except Exception:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    results = []
+    seen_urls = set()
+    subheading = None
+    pdf_idx = 0
+
+    for el in soup.find_all(["h1", "h2", "h3", "h4", "a"]):
+        if el.name in ("h1", "h2", "h3", "h4"):
+            text = sanitize(el.get_text(" ", strip=True))
+            if text:
+                subheading = text
+                pdf_idx = 0
+            continue
+
+        href = el.get("href", "")
+        if not href:
+            continue
+        path_only = urllib.parse.urlsplit(href).path.lower()
+        if not path_only.endswith(".pdf"):
+            continue
+
+        pdf_url = normalize_pdf_url(href)
+        if pdf_url in seen_urls:
+            continue
+        seen_urls.add(pdf_url)
+
+        pdf_idx += 1
+        raw_text = el.get_text(" ", strip=True)
+        raw_text = re.sub(r'^[^\w]+|[^\w]+$', '', raw_text)
+        raw_title = sanitize(raw_text) if raw_text else f"Notes {pdf_idx}"
+        numbered_title = f"{pdf_idx:02d}. {raw_title}"
+        module_path = os.path.join(current_module, subheading) if subheading else current_module
+
+        results.append({
+            "course_id": course_id,
+            "pdf_id": f"{article_id}_{pdf_idx}",
+            "module": module_path,
+            "title": numbered_title,
+            "raw_title": raw_title,
+            "download_url": pdf_url,
+            "is_direct_pdf": True
+        })
+
+    return results
 
 def get_course_items(course_id, headers):
     course_url = f"https://www.goclasses.in/s/courses/{course_id}/take"
@@ -160,8 +224,11 @@ def get_course_items(course_id, headers):
                     "module": current_module,
                     "title": numbered_title,
                     "raw_title": raw_title,
-                    "download_url": download_url
+                    "download_url": download_url,
+                    "is_direct_pdf": False
                 })
+        elif dtype == "article" and did:
+            notes.extend(get_article_pdfs(course_id, did, current_module, headers))
 
     return notes
 
@@ -173,11 +240,13 @@ def process_single_note(note, subject_dir, headers):
     if os.path.exists(file_path) and os.path.getsize(file_path) > 1024:
         return ("skipped", note, file_path, None)
 
-    cdn_url = resolve_cdn_url(note["download_url"], headers)
-    if not cdn_url:
-        return ("failed", note, file_path, "Could not resolve CDN URL (Asset may be unavailable/404)")
-
-    res = download_file(cdn_url, file_path, headers.get("User-Agent"))
+    if note.get("is_direct_pdf"):
+        res = download_file(note["download_url"], file_path, headers.get("User-Agent"), headers=headers)
+    else:
+        cdn_url = resolve_cdn_url(note["download_url"], headers)
+        if not cdn_url:
+            return ("failed", note, file_path, "Could not resolve CDN URL (Asset may be unavailable/404)")
+        res = download_file(cdn_url, file_path, headers.get("User-Agent"))
     if res in ("downloaded", "skipped"):
         return (res, note, file_path, None)
     else:
