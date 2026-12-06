@@ -30,6 +30,9 @@ DEFAULT_PACKAGE_URL = "https://www.goclasses.in/courses/GATE-CSE-Complete-Course
 DEFAULT_WORKERS = 3
 
 ALL_COURSES = [
+    {"id": "63f9aa9be4b0a8a370cfb0ad", "title": "Discrete Mathematics"},
+    {"id": "625613d10cf2ad8d82475130", "title": "Discrete Mathematics - Compact Course, GATE PYQs, Practice"},
+    {"id": "60fdd8530cf2c7989e1f109d", "title": "Engineering Mathematics"},
     {"id": "621a70950cf222b2feb6033e", "title": "Algorithms"},
     {"id": "60fdd7eb0cf2c7989e1f1098", "title": "Aptitude"},
     {"id": "621a02a60cf242311be950a4", "title": "C Programming"},
@@ -42,9 +45,6 @@ ALL_COURSES = [
     {"id": "63b1e110e4b09e5b50fc3164", "title": "Database Management System - Compact Course, GATE PYQs, Practice"},
     {"id": "62aa64860cf2d98f15f6229b", "title": "Digital Logic"},
     {"id": "62d31be80cf2a792a5f4d1a1", "title": "Digital Logic - Compact Course, GATE PYQs, Practice"},
-    {"id": "63f9aa9be4b0a8a370cfb0ad", "title": "Discrete Mathematics"},
-    {"id": "625613d10cf2ad8d82475130", "title": "Discrete Mathematics - Compact Course, GATE PYQs, Practice"},
-    {"id": "60fdd8530cf2c7989e1f109d", "title": "Engineering Mathematics"},
     {"id": "65df381de4b0c74a67f3221b", "title": "General Sessions - GATE CS, DA"},
     {"id": "60fdd1ac0cf2ab85f9c65136", "title": "Operating Systems"},
     {"id": "6a1faf64e0a7e793b41dc597", "title": "Operating Systems - Compact Course"},
